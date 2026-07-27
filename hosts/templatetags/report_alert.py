@@ -28,13 +28,12 @@ register = Library()
 
 @register.simple_tag
 def report_alert(lastreport):
-    html = ''
-    alert_icon = static('img/icon-alert.gif')
     days = get_setting_of_type(
         setting_name='DAYS_WITHOUT_REPORT',
         setting_type=int,
         default=14,
     )
     if lastreport < (timezone.now() - timedelta(days=days)):
-        html = f'<img src="{alert_icon}" alt="Outdated Report" />'
-    return format_html(html)
+        alert_icon = static('img/icon-alert.gif')
+        return format_html('<img src="{}" alt="Outdated Report" />', alert_icon)
+    return ''

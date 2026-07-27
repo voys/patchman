@@ -45,10 +45,8 @@ def yes_no_img(boolean, alt_yes='Active', alt_no='Not Active'):
     yes_icon = static('img/icon-yes.gif')
     no_icon = static('img/icon-no.gif')
     if boolean:
-        html = f'<img src="{yes_icon}" alt="{alt_yes}" />'
-    else:
-        html = f'<img src="{no_icon}" alt="{alt_no}" />'
-    return format_html(html)
+        return format_html('<img src="{}" alt="{}" />', yes_icon, alt_yes)
+    return format_html('<img src="{}" alt="{}" />', no_icon, alt_no)
 
 
 @register.simple_tag
@@ -56,10 +54,8 @@ def no_yes_img(boolean, alt_yes='Not Required', alt_no='Required'):
     yes_icon = static('img/icon-yes.gif')
     no_icon = static('img/icon-no.gif')
     if not boolean:
-        html = f'<img src="{yes_icon}" alt="{alt_yes}" />'
-    else:
-        html = f'<img src="{no_icon}" alt="{alt_no}" />'
-    return format_html(html)
+        return format_html('<img src="{}" alt="{}" />', yes_icon, alt_yes)
+    return format_html('<img src="{}" alt="{}" />', no_icon, alt_no)
 
 
 @register.simple_tag

@@ -26,29 +26,21 @@ register = Library()
 def yes_no_button_repo_en(repo):
 
     repo_url = repo.get_absolute_url()
-    yes_icon = static('img/icon-yes.gif')
-    no_icon = static('img/icon-no.gif')
-    html = '<button onclick="repo_toggle_enabled'
-    html += f'(\'{repo_url}\', this, event)">'
-    if repo.enabled:
-        html += f'<img src="{yes_icon}" alt="Enabled" />'
-    else:
-        html += f'<img src="{no_icon}" alt="Disabled" />'
-    html += '</button>'
-    return format_html(html)
+    icon = static('img/icon-yes.gif') if repo.enabled else static('img/icon-no.gif')
+    alt = 'Enabled' if repo.enabled else 'Disabled'
+    return format_html(
+        '<button onclick="repo_toggle_enabled(\'{}\', this, event)"><img src="{}" alt="{}" /></button>',
+        repo_url, icon, alt,
+    )
 
 
 @register.simple_tag
 def yes_no_button_repo_sec(repo):
 
     repo_url = repo.get_absolute_url()
-    yes_icon = static('img/icon-yes.gif')
-    no_icon = static('img/icon-no.gif')
-    html = '<button onclick="repo_toggle_security'
-    html += f'(\'{repo_url}\', this, event)">'
-    if repo.security:
-        html += f'<img src="{yes_icon}" alt="Security" />'
-    else:
-        html += f'<img src="{no_icon}" alt="Non-Security" />'
-    html += '</button>'
-    return format_html(html)
+    icon = static('img/icon-yes.gif') if repo.security else static('img/icon-no.gif')
+    alt = 'Security' if repo.security else 'Non-Security'
+    return format_html(
+        '<button onclick="repo_toggle_security(\'{}\', this, event)"><img src="{}" alt="{}" /></button>',
+        repo_url, icon, alt,
+    )
