@@ -19,10 +19,13 @@ import re
 
 from django.core.exceptions import MultipleObjectsReturned
 from django.db import IntegrityError, transaction
+from django.db.models import Count, Min
 
 from arch.models import PackageArchitecture
-from packages.models import PackageName, Package, PackageUpdate, PackageCategory, PackageString
-from patchman.signals import error_message, info_message, warning_message
+from packages.models import (
+    Package, PackageCategory, PackageName, PackageString, PackageUpdate,
+)
+from util.logging import error_message, info_message, warning_message
 
 
 def convert_package_to_packagestring(package):
@@ -141,7 +144,7 @@ def parse_redhat_package_string(pkg_str):
         name, epoch, ver, rel, dist, arch = m.groups()
     else:
         e = f'Error parsing package string: "{pkg_str}"'
-        error_message.send(sender=None, text=e)
+        error_message(text=e)
         return
     if dist:
         rel = f'{rel}.{dist}'
@@ -195,7 +198,7 @@ def get_or_create_package(name, epoch, version, release, arch, p_type):
             package = packages.first()
             # TODO this should handle gentoo package categories too, otherwise we may be deleting packages
             # that should be kept
-            warning_message.send(sender=None, text=f'Deleting duplicate packages: {packages.exclude(id=package.id)}')
+            warning_message(text=f'Deleting duplicate packages: {packages.exclude(id=package.id)}')
             packages.exclude(id=package.id).delete()
     return package
 
@@ -218,10 +221,10 @@ def get_or_create_package_update(oldpackage, newpackage, security):
     except MultipleObjectsReturned:
         e = 'Error: MultipleObjectsReturned when attempting to add package \n'
         e += f'update with oldpackage={oldpackage} | newpackage={newpackage}:'
-        error_message.send(sender=None, text=e)
+        error_message(text=e)
         updates = PackageUpdate.objects.filter(oldpackage=oldpackage, newpackage=newpackage)
         for update in updates:
-            error_message.send(sender=None, text=str(update))
+            error_message(text=str(update))
         return
     try:
         if update:
@@ -274,24 +277,49 @@ def get_matching_packages(name, epoch, version, release, p_type, arch=None):
     return packages
 
 
+def get_matching_packages_q(name, q, p_type, arch=None):
+    """ Get packages matching a compound Q filter for batch version lookups.
+        Returns the matching packages or an empty queryset.
+    """
+    try:
+        package_name = PackageName.objects.get(name=name)
+    except PackageName.DoesNotExist:
+        return Package.objects.none()
+    base_filter = {'name': package_name, 'packagetype': p_type}
+    if arch:
+        if not isinstance(arch, PackageArchitecture):
+            arch, _ = PackageArchitecture.objects.get_or_create(name=arch)
+        base_filter['arch'] = arch
+    return Package.objects.filter(q, **base_filter)
+
+
 def clean_packageupdates():
     """ Removes PackageUpdate objects that are no longer linked to any hosts
     """
-    package_updates = list(PackageUpdate.objects.all())
-    for update in package_updates:
-        if update.host_set.count() == 0:
-            text = f'Removing unused PackageUpdate {update}'
-            info_message.send(sender=None, text=text)
-            update.delete()
-        for duplicate in package_updates:
-            if update.oldpackage == duplicate.oldpackage and update.newpackage == duplicate.newpackage and \
-                    update.security == duplicate.security and update.id != duplicate.id:
-                text = f'Removing duplicate PackageUpdate: {update}'
-                info_message.send(sender=None, text=text)
-                for host in duplicate.host_set.all():
-                    host.updates.remove(duplicate)
-                    host.updates.add(update)
-                duplicate.delete()
+    orphaned = PackageUpdate.objects.filter(host__isnull=True)
+    for update in orphaned:
+        text = f'Removing unused PackageUpdate {update}'
+        info_message(text=text)
+        update.delete()
+
+    duplicate_updates = PackageUpdate.objects.values(
+        'oldpackage', 'newpackage', 'security'
+    ).annotate(count=Count('id'), keep_id=Min('id')).filter(count__gt=1)
+
+    for update in duplicate_updates:
+        extra_updates = PackageUpdate.objects.filter(
+            oldpackage=update['oldpackage'],
+            newpackage=update['newpackage'],
+            security=update['security']
+        ).exclude(id=update['keep_id'])
+        keep_update = PackageUpdate.objects.get(id=update['keep_id'])
+        for extra_update in extra_updates:
+            text = f'Removing duplicate PackageUpdate: {extra_update}'
+            info_message(text=text)
+            for host in extra_update.host_set.all():
+                host.updates.remove(extra_update)
+                host.updates.add(keep_update)
+            extra_update.delete()
 
 
 def clean_packages(remove_duplicates=False):
@@ -307,27 +335,29 @@ def clean_packages(remove_duplicates=False):
     )
     plen = packages.count()
     if plen == 0:
-        info_message.send(sender=None, text='No orphaned Packages found.')
+        info_message(text='No orphaned Packages found.')
     else:
-        info_message.send(sender=None, text=f'Removing {plen} orphaned Packages')
+        info_message(text=f'Removing {plen} orphaned Packages')
         packages.delete()
     if remove_duplicates:
-        info_message.send(sender=None, text='Checking for duplicate Packages...')
-        for package in Package.objects.all():
-            potential_duplicates = Package.objects.filter(
-                name=package.name,
-                arch=package.arch,
-                epoch=package.epoch,
-                version=package.version,
-                release=package.release,
-                packagetype=package.packagetype,
-                category=package.category,
-            )
-            if potential_duplicates.count() > 1:
-                for dupe in potential_duplicates:
-                    if dupe.id != package.id:
-                        info_message.send(sender=None, text=f'Removing duplicate Package {dupe}')
-                        dupe.delete()
+        info_message(text='Checking for duplicate Packages...')
+        duplicates = Package.objects.values(
+            'name', 'arch', 'epoch', 'version', 'release', 'packagetype', 'category'
+        ).annotate(count=Count('id'), keep_id=Min('id')).filter(count__gt=1)
+
+        for dup in duplicates:
+            to_delete = Package.objects.filter(
+                name=dup['name'],
+                arch=dup['arch'],
+                epoch=dup['epoch'],
+                version=dup['version'],
+                release=dup['release'],
+                packagetype=dup['packagetype'],
+                category=dup['category']
+            ).exclude(id=dup['keep_id'])
+            for package in to_delete:
+                info_message(text=f'Removing duplicate Package {package}')
+                package.delete()
 
 
 def clean_packagenames():
@@ -336,7 +366,7 @@ def clean_packagenames():
     names = PackageName.objects.filter(package__isnull=True)
     nlen = names.count()
     if nlen == 0:
-        info_message.send(sender=None, text='No orphaned PackageNames found.')
+        info_message(text='No orphaned PackageNames found.')
     else:
-        info_message.send(sender=None, text=f'Removing {nlen} orphaned PackageNames')
+        info_message(text=f'Removing {nlen} orphaned PackageNames')
         names.delete()

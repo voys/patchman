@@ -15,28 +15,30 @@
 # You should have received a copy of the GNU General Public License
 # along with Patchman. If not, see <http://www.gnu.org/licenses/>
 
-from django.shortcuts import get_object_or_404, render
 from django.contrib.auth.decorators import login_required
-from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
-from django.db.models import Q
-
+from django.db.models import Count, Q
+from django.shortcuts import get_object_or_404, render
+from django_tables2 import RequestConfig
 from rest_framework import viewsets
 
-from util.filterspecs import Filter, FilterBar
-from packages.models import PackageName, Package, PackageUpdate
 from arch.models import PackageArchitecture
-from packages.serializers import PackageNameSerializer, PackageSerializer, PackageUpdateSerializer
+from packages.models import Package, PackageName, PackageUpdate
+from packages.serializers import (
+    PackageNameSerializer, PackageSerializer, PackageUpdateSerializer,
+)
+from packages.tables import PackageNameTable, PackageTable, PackageUpdateTable
+from util.filterspecs import Filter, FilterBar
 
 
 @login_required
 def package_list(request):
-    packages = Package.objects.select_related()
+    packages = Package.objects.all()
 
     if 'arch_id' in request.GET:
-        packages = packages.filter(arch=request.GET['arch_id']).distinct()
+        packages = packages.filter(arch=request.GET['arch_id'])
 
     if 'packagetype' in request.GET:
-        packages = packages.filter(packagetype=request.GET['packagetype']).distinct()
+        packages = packages.filter(packagetype=request.GET['packagetype'])
 
     if 'erratum_id' in request.GET:
         if request.GET['type'] == 'affected':
@@ -62,9 +64,16 @@ def package_list(request):
     if 'affected_by_errata' in request.GET:
         affected_by_errata = request.GET['affected_by_errata'] == 'true'
         if affected_by_errata:
-            packages = packages.filter(erratum__isnull=False)
+            packages = packages.filter(affected_by_erratum__isnull=False)
         else:
-            packages = packages.filter(erratum__isnull=True)
+            packages = packages.filter(affected_by_erratum__isnull=True)
+
+    if 'provides_fix_in_erratum' in request.GET:
+        provides_fix_in_erratum = request.GET['provides_fix_in_erratum'] == 'true'
+        if provides_fix_in_erratum:
+            packages = packages.filter(provides_fix_in_erratum__isnull=False)
+        else:
+            packages = packages.filter(provides_fix_in_erratum__isnull=True)
 
     if 'installed_on_hosts' in request.GET:
         installed_on_hosts = request.GET['installed_on_hosts'] == 'true'
@@ -90,34 +99,38 @@ def package_list(request):
     else:
         terms = ''
 
-    page_no = request.GET.get('page')
-    paginator = Paginator(packages, 50)
-
-    try:
-        page = paginator.page(page_no)
-    except PageNotAnInteger:
-        page = paginator.page(1)
-    except EmptyPage:
-        page = paginator.page(paginator.num_pages)
-
     filter_list = []
     filter_list.append(Filter(request, 'Affected by Errata', 'affected_by_errata', {'true': 'Yes', 'false': 'No'}))
+    filter_list.append(Filter(request, 'Provides Fix in Errata', 'provides_fix_in_erratum',
+                              {'true': 'Yes', 'false': 'No'}))
     filter_list.append(Filter(request, 'Installed on Hosts', 'installed_on_hosts', {'true': 'Yes', 'false': 'No'}))
     filter_list.append(Filter(request, 'Available in Repos', 'available_in_repos', {'true': 'Yes', 'false': 'No'}))
     filter_list.append(Filter(request, 'Package Type', 'packagetype', Package.PACKAGE_TYPES))
     filter_list.append(Filter(request, 'Architecture', 'arch_id', PackageArchitecture.objects.all()))
     filter_bar = FilterBar(request, filter_list)
 
+    count = packages.count()  # faster without joining tables from annotate below
+    packages = packages.annotate(
+        host_count=Count('host', distinct=True),
+        repo_count=Count('mirror__repo', distinct=True),
+        affected_count=Count('affected_by_erratum', distinct=True),
+        fixed_count=Count('provides_fix_in_erratum', distinct=True),
+    )
+    packages.count = lambda: count
+
+    table = PackageTable(packages)
+    RequestConfig(request, paginate={'per_page': 50}).configure(table)
+
     return render(request,
                   'packages/package_list.html',
-                  {'page': page,
+                  {'table': table,
                    'filter_bar': filter_bar,
                    'terms': terms})
 
 
 @login_required
 def package_name_list(request):
-    packages = PackageName.objects.select_related().prefetch_related('package_set')
+    packages = PackageName.objects.all()
 
     if 'arch_id' in request.GET:
         packages = packages.filter(package__arch=request.GET['arch_id']).distinct()
@@ -135,27 +148,26 @@ def package_name_list(request):
     else:
         terms = ''
 
-    page_no = request.GET.get('page')
-    paginator = Paginator(packages, 50)
-
-    try:
-        page = paginator.page(page_no)
-    except PageNotAnInteger:
-        page = paginator.page(1)
-    except EmptyPage:
-        page = paginator.page(paginator.num_pages)
-
     filter_list = []
     filter_list.append(Filter(request, 'Package Type', 'packagetype', Package.PACKAGE_TYPES))
     filter_list.append(Filter(request, 'Architecture', 'arch_id', PackageArchitecture.objects.all()))
     filter_bar = FilterBar(request, filter_list)
 
+    count = packages.count()  # faster without joining tables from annotate below
+    packages = packages.annotate(
+        host_count=Count('package__host', distinct=True),
+        package_count=Count('package', distinct=True),
+    )
+    packages.count = lambda: count
+
+    table = PackageNameTable(packages)
+    RequestConfig(request, paginate={'per_page': 50}).configure(table)
+
     return render(request,
                   'packages/package_name_list.html',
-                  {'page': page,
+                  {'table': table,
                    'filter_bar': filter_bar,
-                   'terms': terms,
-                   'table_template': 'packages/package_name_table.html'})
+                   'terms': terms})
 
 
 @login_required
@@ -169,11 +181,62 @@ def package_detail(request, package_id):
 @login_required
 def package_name_detail(request, packagename):
     package = get_object_or_404(PackageName, name=packagename)
-    allversions = Package.objects.select_related().filter(name=package.id)
+    allversions = Package.objects.select_related(
+        'name', 'arch',
+    ).filter(name=package.id).annotate(
+        host_count=Count('host', distinct=True),
+        repo_count=Count('mirror__repo', distinct=True),
+        affected_count=Count('affected_by_erratum', distinct=True),
+        fixed_count=Count('provides_fix_in_erratum', distinct=True),
+    )
+    table = PackageTable(allversions)
+    RequestConfig(request, paginate={'per_page': 50}).configure(table)
     return render(request,
                   'packages/package_name_detail.html',
                   {'package': package,
-                   'allversions': allversions})
+                   'table': table})
+
+
+@login_required
+def package_update_list(request):
+    updates = PackageUpdate.objects.select_related(
+        'oldpackage__name', 'oldpackage__arch',
+        'newpackage__name', 'newpackage__arch',
+    ).annotate(
+        host_count=Count('host', distinct=True),
+        affected_count=Count('oldpackage__affected_by_erratum', distinct=True),
+        fixed_count=Count('newpackage__provides_fix_in_erratum', distinct=True),
+    )
+
+    if 'security' in request.GET:
+        security = request.GET['security'] == 'true'
+        updates = updates.filter(security=security)
+    if 'host_id' in request.GET:
+        updates = updates.filter(host=request.GET['host_id'])
+    if 'search' in request.GET:
+        terms = request.GET['search'].lower()
+        query = Q()
+        for term in terms.split(' '):
+            q = (Q(oldpackage__name__name__icontains=term) |
+                 Q(newpackage__name__name__icontains=term))
+            query = query & q
+        updates = updates.filter(query)
+    else:
+        terms = ''
+
+    filter_list = []
+    filter_list.append(Filter(request, 'Type', 'security',
+                              {'true': 'Security', 'false': 'Bugfix'}))
+    filter_bar = FilterBar(request, filter_list)
+
+    table = PackageUpdateTable(updates.distinct())
+    RequestConfig(request, paginate={'per_page': 50}).configure(table)
+
+    return render(request,
+                  'packages/package_update_list.html',
+                  {'table': table,
+                   'filter_bar': filter_bar,
+                   'terms': terms})
 
 
 class PackageNameViewSet(viewsets.ModelViewSet):
@@ -205,6 +268,6 @@ class PackageUpdateViewSet(viewsets.ModelViewSet):
     """
     API endpoint that allows packages updates to be viewed or edited.
     """
-    queryset = PackageUpdate.objects.all()
+    queryset = PackageUpdate.objects.select_related('oldpackage', 'newpackage').all()
     serializer_class = PackageUpdateSerializer
     filterset_fields = ['oldpackage', 'newpackage', 'security']

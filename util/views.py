@@ -15,19 +15,19 @@
 # You should have received a copy of the GNU General Public License
 # along with Patchman. If not, see <http://www.gnu.org/licenses/>
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
-from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
-
 from django.contrib.sites.models import Site
 from django.db.models import Exists, F, OuterRef
+from django.shortcuts import render
+from django.utils import timezone
 
 from hosts.models import Host
-from operatingsystems.models import OSVariant, OSRelease
-from repos.models import Repository, Mirror
+from operatingsystems.models import OSRelease, OSVariant
 from packages.models import Package, PackageUpdate
 from reports.models import Report
+from repos.models import Mirror, Repository
 from util import get_setting_of_type
 
 
@@ -39,13 +39,10 @@ def dashboard(request):
     except Site.DoesNotExist:
         site = {'name': '', 'domainname': ''}
 
-    hosts = Host.objects.with_counts('get_num_security_updates',
-                                     'get_num_bugfix_updates',
-                                     'get_num_errata') \
-        .select_related('osvariant__arch')
-    osvariants = OSVariant.objects.all().prefetch_related('host_set')
+    hosts = Host.objects.all()
+    osvariants = OSVariant.objects.all()
     osreleases = OSRelease.objects.all()
-    repos = Repository.objects.all().prefetch_related('mirror_set')
+    repos = Repository.objects.all()
     packages = Package.objects.all()
 
     # host issues
@@ -54,12 +51,13 @@ def dashboard(request):
         setting_type=int,
         default=14,
     )
-    last_report_delta = datetime.now() - timedelta(days=days)
+    last_report_delta = timezone.now() - timedelta(days=days)
     stale_hosts = hosts.filter(lastreport__lt=last_report_delta)
     norepo_hosts = hosts.filter(repos__isnull=True, osvariant__osrelease__repos__isnull=True)  # noqa
     reboot_hosts = hosts.filter(reboot_required=True)
-    secupdate_hosts = hosts.filter(updates__security=True, updates__isnull=False).distinct()  # noqa
-    bugupdate_hosts = hosts.exclude(updates__security=True, updates__isnull=False).distinct().filter(updates__security=False, updates__isnull=False).distinct()  # noqa
+    # Use cached count fields instead of expensive M2M JOINs
+    secupdate_hosts = hosts.filter(sec_updates_count__gt=0)
+    bugupdate_hosts = hosts.filter(bug_updates_count__gt=0, sec_updates_count=0)
     diff_rdns_hosts = hosts.exclude(reversedns=F('hostname')).filter(check_dns=True)  # noqa
 
     # os variant issues
@@ -67,7 +65,7 @@ def dashboard(request):
     nohost_osvariants = osvariants.filter(host__isnull=True)
 
     # os release issues
-    norepo_osreleases = None
+    norepo_osreleases = OSRelease.objects.none()
     if hosts.filter(host_repos_only=False).exists():
         norepo_osreleases = osreleases.filter(repos__isnull=True)
 
@@ -83,19 +81,14 @@ def dashboard(request):
     nohost_repos = repos.filter(host__isnull=True)
 
     # package issues
-    nohost_packages = Host.packages.through.objects \
-        .filter(package=OuterRef('pk'), host__isnull=False)
-    nomirror_packages = Mirror.packages.through.objects \
-        .filter(package=OuterRef('pk'), mirror__isnull=False)
-    nooldpackage_packages = PackageUpdate.objects \
-        .filter(oldpackage=OuterRef('pk'), oldpackage__isnull=False)
+    nomirror_packages = Mirror.packages.through.objects.filter(package=OuterRef('pk'))
+    nohost_packages = Host.packages.through.objects.filter(package=OuterRef('pk'))
+    nooldpackage_packages = PackageUpdate.objects.filter(oldpackage=OuterRef('pk'))
     norepo_packages = packages.filter(Exists(nohost_packages),
                                       ~Exists(nomirror_packages),
-                                      ~Exists(nooldpackage_packages)) \
-        .distinct()
+                                      ~Exists(nooldpackage_packages))
     orphaned_packages = packages.filter(~Exists(nohost_packages),
-                                        ~Exists(nomirror_packages)) \
-        .distinct()
+                                        ~Exists(nomirror_packages))
 
     # report issues
     unprocessed_reports = Report.objects.filter(processed=False)
@@ -103,14 +96,16 @@ def dashboard(request):
     checksums = {}
     possible_mirrors = {}
 
-    mirrors = Mirror.objects.all() \
-        .filter(id__in=Package.objects.order_by().distinct().values_list('mirror', flat=True)) \
-        .select_related()
+    # Use cached packages_count to avoid N+1 queries
+    mirrors = Mirror.objects.filter(packages_count__gt=0, packages_checksum__isnull=False) \
+        .exclude(packages_checksum='yast') \
+        .select_related('repo')
+
     for mirror in mirrors:
-        if mirror.packages_checksum != 'yast':
-            if mirror.packages_checksum not in checksums:
-                checksums[mirror.packages_checksum] = []
-            checksums[mirror.packages_checksum].append(mirror)
+        checksum = mirror.packages_checksum
+        if checksum not in checksums:
+            checksums[checksum] = []
+        checksums[checksum].append(mirror)
 
     for checksum in checksums:
         first_mirror = checksums[checksum][0]

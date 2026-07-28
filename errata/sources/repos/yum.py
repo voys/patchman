@@ -14,33 +14,33 @@
 # You should have received a copy of the GNU General Public License
 # along with Patchman. If not, see <http://www.gnu.org/licenses/
 
-import concurrent.futures
-from io import BytesIO
 from defusedxml import ElementTree
 
-from django.db import connections
-
-from operatingsystems.utils import get_or_create_osrelease
+from operatingsystems.utils import (
+    get_or_create_osrelease, normalize_el_osrelease,
+)
 from packages.models import Package
 from packages.utils import get_or_create_package
-from patchman.signals import pbar_start, pbar_update, error_message
+from patchman.signals import pbar_start, pbar_update
 from security.models import Reference
-from util import extract, get_url
+from util import get_url, run_concurrently, stream_extract
+from util.logging import clear_forked_pbar, error_message
 
 
-def extract_updateinfo(data, url, concurrent_processing=True):
+def extract_updateinfo(data, url, concurrent_processing=True, max_workers=25):
     """ Parses updateinfo.xml and extracts package/errata information
     """
-    extracted = extract(data, url)
     try:
-        tree = ElementTree.parse(BytesIO(extracted))
+        with stream_extract(data, url) as f:
+            tree = ElementTree.parse(f)
         root = tree.getroot()
         elen = root.__len__()
         updates = root.findall('update')
     except ElementTree.ParseError as e:
-        error_message.send(sender=None, text=f'Error parsing updateinfo file from {url} : {e}')
+        error_message(text=f'Error parsing updateinfo file from {url} : {e}')
+        return
     if concurrent_processing:
-        extract_updateinfo_concurrently(updates, elen)
+        extract_updateinfo_concurrently(updates, elen, max_workers)
     else:
         extract_updateinfo_serially(updates, elen)
 
@@ -54,17 +54,17 @@ def extract_updateinfo_serially(updates, elen):
         pbar_update.send(sender=None, index=i + 1)
 
 
-def extract_updateinfo_concurrently(updates, elen):
+def extract_updateinfo_concurrently(updates, elen, max_workers=25):
     """ Parses updateinfo.xml and extracts package/errata information concurrently
     """
-    connections.close_all()
     pbar_start.send(sender=None, ptext=f'Extracting {elen} updateinfo Errata', plen=elen)
-    i = 0
-    with concurrent.futures.ProcessPoolExecutor(max_workers=100) as executor:
-        futures = [executor.submit(process_updateinfo_erratum, update) for update in updates]
-        for future in concurrent.futures.as_completed(futures):
-            i += 1
-            pbar_update.send(sender=None, index=i + 1)
+    for i, _ in enumerate(run_concurrently(process_updateinfo_erratum_wrapper, updates, max_workers)):
+        pbar_update.send(sender=None, index=i + 1)
+
+
+def process_updateinfo_erratum_wrapper(update):
+    clear_forked_pbar()
+    return process_updateinfo_erratum(update)
 
 
 def process_updateinfo_erratum(update):
@@ -133,6 +133,8 @@ def add_updateinfo_erratum_references(e, update, ref_type, urls):
         for url in urls:
             e.add_reference(ref_type, url)
     references = update.find('references')
+    if references is None:
+        return
     for reference in references.findall('reference'):
         if reference.attrib.get('type') == 'cve':
             cve_id = reference.attrib.get('id')
@@ -183,9 +185,25 @@ def get_osrelease_names(e, update):
     return osreleases
 
 
+def get_existing_el_osreleases(major_version):
+    """ Returns existing OSReleases for EL-based distros matching the major version
+    """
+    from operatingsystems.models import OSRelease
+    el_patterns = [
+        f'Red Hat Enterprise Linux {major_version}',
+        f'CentOS Stream {major_version}',
+        f'CentOS {major_version}',
+        f'Rocky Linux {major_version}',
+        f'Alma Linux {major_version}',
+        f'Oracle Linux {major_version}',
+    ]
+    return list(OSRelease.objects.filter(name__in=el_patterns))
+
+
 def add_updateinfo_osreleases(e, collection, osrelease_names):
     """ Adds OSRelease objects to an Erratum
         rocky and alma need some renaming
+        EPEL maps to existing EL-based OSReleases only
     """
     if not osrelease_names:
         collection_name = collection.find('name')
@@ -193,14 +211,14 @@ def add_updateinfo_osreleases(e, collection, osrelease_names):
             osrelease_name = collection_name.text
             osrelease_names.append(osrelease_name)
     for osrelease_name in osrelease_names:
-        if osrelease_name.startswith('almalinux'):
-            version = osrelease_name.split('-')[1]
-            osrelease_name = 'Alma Linux ' + version
-        elif osrelease_name.startswith('rocky-linux'):
-            version = osrelease_name.split('-')[2]
-            osrelease_name = 'Rocky Linux ' + version
-        elif osrelease_name in ['Amazon Linux', 'Amazon Linux AMI']:
-            osrelease_name = 'Amazon Linux 1'
+        if osrelease_name.startswith('Fedora EPEL'):
+            # "Fedora EPEL 10.0" → map to existing EL 10 OSReleases
+            version_str = osrelease_name.split()[-1]  # "10.0"
+            major_version = version_str.split('.')[0]  # "10"
+            for osrelease in get_existing_el_osreleases(major_version):
+                e.osreleases.add(osrelease)
+            continue
+        osrelease_name = normalize_el_osrelease(osrelease_name)
         osrelease = get_or_create_osrelease(name=osrelease_name)
         e.osreleases.add(osrelease)
 

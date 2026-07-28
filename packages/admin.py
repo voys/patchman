@@ -16,6 +16,7 @@
 # along with Patchman. If not, see <http://www.gnu.org/licenses/>
 
 from django.contrib import admin
+
 from packages.models import Package, PackageName, PackageUpdate
 
 
@@ -25,6 +26,12 @@ class PackageAdmin(admin.ModelAdmin):
 
 class PackageUpdateAdmin(admin.ModelAdmin):
     readonly_fields = ('oldpackage', 'newpackage')
+
+    def get_queryset(self, request):
+        qs = super().get_queryset(request) \
+            .select_related('oldpackage__name', 'oldpackage__arch',
+                            'newpackage__name', 'newpackage__arch')
+        return qs
 
 
 admin.site.register(Package, PackageAdmin)

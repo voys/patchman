@@ -1,35 +1,239 @@
-patchman (3.0.19--1) stable; urgency=medium
+patchman (4.0.20-1) stable; urgency=medium
 
-  [ Jasper Hafkenscheid ]
-  * fix: Rework host tags, again 2
-
- -- Marcus Furlong <furlongm@gmail.com>  Thu, 09 Oct 2025 08:40:50 +0000
-
-patchman (3.0.19--1) stable; urgency=medium
-
-  [ Jasper Hafkenscheid ]
-  * fix: Rework host tags, again
-
- -- Marcus Furlong <furlongm@gmail.com>  Thu, 09 Oct 2025 08:33:21 +0000
-
-patchman (3.0.19--1) stable; urgency=medium
-
-  [ Jasper Hafkenscheid ]
-  * fix: Work around host.tags null contstraint
-
- -- Marcus Furlong <furlongm@gmail.com>  Thu, 09 Oct 2025 07:37:24 +0000
-
-patchman (3.0.19--1) stable; urgency=medium
-
-  [ Jasper Hafkenscheid ]
-  * fix: Attempt to handle hosts with tags
-
-  [ Marcus Furlong ]
+  * django 5.2 compatibility updates
+  * fix zstd decompression for python 3.13+ stdlib compression.zstd
+  * skip decompression when content is already text
+  * change erratum synopsis from CharField(255) to TextField
+  * rename functions to match codebase style
+  * handle non-http(s) mirror urls gracefully
+  * escape filterlist values
   * auto-commit to update version skip-checks: true
 
- -- Marcus Furlong <furlongm@gmail.com>  Tue, 07 Oct 2025 09:56:08 +0000
+ -- Marcus Furlong <furlongm@gmail.com>  Thu, 07 May 2026 01:05:41 +0000
 
-patchman (3.0.19-1) stable; urgency=medium
+patchman (4.0.19-1) stable; urgency=medium
+
+  [ dependabot[bot] ]
+  * Bump requests from 2.32.4 to 2.33.0
+
+  [ Marcus Furlong ]
+  * use sets instead of lists for update tracking
+  * merge duplicate update-finding methods into find_repo_updates
+  * remove underscore prefix from kernel helper methods
+  * don't rename repos from client reports
+  * filter deb kernel updates by major.minor series
+  * add package updates list view with table, filters, and nav entry
+  * add sortable columns to package list and name detail views
+
+  [ dependabot[bot] ]
+  * Bump django from 4.2.29 to 4.2.30
+  * add celery worker resilience for database connection timeouts
+  * auto-enable wal mode for sqlite backend
+  * fix duplicate verbose_name_plural in report model meta
+  * sanitize filter_params in bulk action views
+  * add null guard for missing references element in updateinfo xml
+  * return early on yaml parse error in extract_module_metadata
+  * fix null url handling in osv.dev cve references
+  * send info messages to stdout instead of stderr
+  * move function-level import to top-level
+  * bulk db optimizations for errata processing
+  * add concurrent processing with deadlock workaround and progress bar fixes
+  * add fetch_concurrently helper function
+
+  [ Aman Maharjan ]
+  * fix: deb kernel meta-packages bypass series check causing false HWE updates
+  * fix: skip meta-packages in deb kernel series check instead of falling back to running kernel
+
+  [ Marcus Furlong ]
+  * add ubuntu 26.04 resolute codename
+
+  [ dependabot[bot] ]
+  * Bump gitpython from 3.1.44 to 3.1.47
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Wed, 29 Apr 2026 01:25:17 +0000
+
+patchman (4.0.18-1) stable; urgency=medium
+
+  * handle malformed repos better
+  * fix metalink parsing error
+  * add dry-run mode to client
+  * improve client error output
+  * option to get apt updates on debian
+  * improve duplicate arch removal handling
+  * improve reboot detection
+  * add shellcheck disables for client
+  * use pysqlite3 if available
+  * update yum hook
+  * add helpful client debug and verbose output
+  * fix repo/mirror bulk delete bug
+  * ensure host errata are tracked and updated
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Fri, 06 Mar 2026 03:21:58 +0000
+
+patchman (4.0.17-1) stable; urgency=medium
+
+  [ dependabot[bot] ]
+  * Bump django from 4.2.28 to 4.2.29
+
+  [ Marcus Furlong ]
+  * fix cvss model to match released migration 0010
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Thu, 05 Mar 2026 05:37:58 +0000
+
+patchman (4.0.16-1) stable; urgency=medium
+
+  * fix overly aggressive mysql truncation
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Wed, 04 Mar 2026 16:19:52 +0000
+
+patchman (4.0.15-1) stable; urgency=medium
+
+  * address mysql utf8mb4 composite index sizes
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Tue, 03 Mar 2026 01:46:53 +0000
+
+patchman (4.0.14-1) stable; urgency=medium
+
+  * handle priorities in kernel updates
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Mon, 02 Mar 2026 22:49:24 +0000
+
+patchman (4.0.13-1) stable; urgency=medium
+
+  * prefer update_fields over refresh_from_db
+  * better handling of kernel updates
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Sun, 01 Mar 2026 17:20:41 +0000
+
+patchman (4.0.12-1) stable; urgency=medium
+
+  * fix warnings and errors on debian packaging
+  * fix overwriting cached update counts with save
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Sat, 28 Feb 2026 16:51:57 +0000
+
+patchman (4.0.11-1) stable; urgency=medium
+
+  * add WSGIPassAuthorization for v2 api with mod_wsgi
+  * handle ubuntu versioning without patch release
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Thu, 26 Feb 2026 05:49:33 +0000
+
+patchman (4.0.10-1) stable; urgency=medium
+
+  * trigger security updates task on first run
+  * remove celery deprecation warning
+  * add cached count fields to avoid expensive COUNT queries
+  * add further sql optimizations
+  * add .iterator() to large queryset loops
+  * address template double-count issues
+  * move imports to top-level
+  * replace o(n²) comparisons with id sets and sql aggregation
+  * consolidate and improve homogenous host update logic
+  * add cached count fields to erratum model with m2m signals
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Thu, 26 Feb 2026 02:24:26 +0000
+
+patchman (4.0.9-1) stable; urgency=medium
+
+  * deb build fix for releases
+
+ -- Marcus Furlong <furlongm@gmail.com>  Wed, 11 Feb 2026 06:05:58 +0000
+
+patchman (4.0.9-1) stable; urgency=medium
+
+  * update workflows to allow prereleases
+  * use python3.9 compatible syntax
+  * add ordering migrations
+  * remove makemigrations from install scripts
+  * workflow fix for rpms
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Wed, 11 Feb 2026 05:27:03 +0000
+
+patchman (4.0.8-1) stable; urgency=medium
+
+  * fix test warnings
+  * client updates
+  * fix osrelease from rocky/alma/epel errata
+  * alma/rhel fixes for osrelease_name
+  * fix url-encoded kernel version
+  * remove unneeded test
+  * fix test: AlmaLinux normalizes to 'Alma Linux' with space
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Sun, 08 Feb 2026 22:23:36 +0000
+
+patchman (4.0.7-1) stable; urgency=medium
+
+  * bump build images
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Wed, 04 Feb 2026 03:17:04 +0000
+
+patchman (4.0.6-1) stable; urgency=medium
+
+  [ dependabot[bot] ]
+  * Bump django from 4.2.27 to 4.2.28
+
+  [ Marcus Furlong ]
+  * update workflows
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Wed, 04 Feb 2026 03:04:01 +0000
+
+patchman (4.0.5-1) stable; urgency=medium
+
+  * add missing imports
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Tue, 03 Feb 2026 03:34:06 +0000
+
+patchman (4.0.4-1) stable; urgency=medium
+
+  * allow filtering hosts by tag
+  * fix typo in splitting
+  * add version to ui
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Tue, 03 Feb 2026 02:47:09 +0000
+
+patchman (4.0.3-1) stable; urgency=medium
+
+  * add further host API filtering
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Tue, 03 Feb 2026 02:11:29 +0000
+
+patchman (4.0.2-1) stable; urgency=medium
+
+  * clarify that only the rhel server is missing packages
+  * don't lowercase versions
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Tue, 03 Feb 2026 01:53:40 +0000
+
+patchman (4.0.1-1) stable; urgency=medium
+
+  * update installation docs
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Mon, 02 Feb 2026 04:55:10 +0000
+
+patchman (4.0.0-1) stable; urgency=medium
+
+  [ grumo35 ]
+  * Update __init__.py
 
   [ pyup-bot ]
   * Update version-utils from 0.3.0 to 0.3.2
@@ -38,15 +242,6 @@ patchman (3.0.19-1) stable; urgency=medium
   * Update python-debian from 0.1.43 to 0.1.49
   * Update chardet from 4.0.0 to 5.1.0
   * Update django-extensions from 3.1.5 to 3.2.3
-
-  [ cpoppema ]
-  * fix: show orphaned packages and unprocessed reports on dashboard, and fix verbose_name for Repository and Mirror
-  * perf: improve page timings by reducing query count
-
-  [ Jasper Hafkenscheid ]
-  * Revert "fix: show orphaned packages and unprocessed reports on dashboard, and fix verbose_name for Repository and Mirror"
-
-  [ pyup-bot ]
   * Update pyyaml from 6.0.1 to 6.0.2
   * Update humanize from 3.13.1 to 4.11.0
 
@@ -209,6 +404,8 @@ patchman (3.0.19-1) stable; urgency=medium
   [ dependabot[bot] ]
   * Bump djangorestframework from 3.13.1 to 3.15.2
   * packaging updates
+  * Update __init__.py
+  * Update __init__.py
   * remove dh-systemd build dependency
   * add missing module __init__s
   * debian packaging updates
@@ -220,11 +417,7 @@ patchman (3.0.19-1) stable; urgency=medium
   * speed up errata processing
   * correctly parse newer dsc representation
   * handle subprocesses closing db connections
-
-  [ furlongm@gmail.com ]
   * handle duplicate CVSSes better
-
-  [ Marcus Furlong ]
   * reduce max charfield length for mysql
   * further reduce charfield size for mysql
   * reduce URLField max_length to 765
@@ -250,10 +443,67 @@ patchman (3.0.19-1) stable; urgency=medium
   [ Will Furnell ]
   * Package types are in the Package class
 
-  [ Jasper Hafkenscheid ]
-  * fix: Undefined host in hosts/utils.py
+  [ dependabot[bot] ]
+  * Bump django from 4.2.24 to 4.2.25
 
- -- Marcus Furlong <furlongm@gmail.com>  Tue, 07 Oct 2025 08:30:14 +0000
+  [ Marcus Furlong ]
+  * bump redis
+  * Update license in common.py
+  * fix licenses
+  * use GPL-3.0-only for debian copyright
+  * fix tag handling
+  * fix some flake8-bugbear bugs
+  * fix package filter list for errata
+  * add support for zstd compression in deb and rpm repos
+  * simplify logging
+  * use redis for caching and use locks for tasks
+  * add errata source options to config file
+  * remove daily cronjob in favour of patchman-celery
+  * add isort check
+
+  [ dependabot[bot] ]
+  * Bump django from 4.2.25 to 4.2.26
+
+  [ dependabot[bot] ]
+  * Bump django from 4.2.26 to 4.2.27
+
+  [ Ricardo Jerónimo ]
+  * Modified tag handling to preserve case
+
+  [ Marcus Furlong ]
+  * fix same module in different repos
+  * add priority queues for tasks (#724)
+  * update celery services handling (#726)
+  * remove non-present middleware (#729)
+  * fix wsgi so rpm module is only loaded once (#728)
+  * give systemd units usable defaults (#727)
+  * use consistent users/groups on rhel/debian (#730)
+  * fixes for dumping/loading fixtures from sqlite (#731)
+  * update logging to log to console and celery systemd units (#732)
+  * switch to django-tables2
+  * add django2-select2 functionality
+  * update host and package templates
+  * prefer triangles over chevrons
+  * fix table column alignments and cell contents
+  * fix OS tables and add dropdown menu
+  * fix broken rocky links
+  * move navbar to side
+  * fix datetime issues using timezone
+  * add collapsible sidebar
+  * table tweaks
+  * add more generic approach to handling redhat references
+
+  [ dependabot[bot] ]
+  * Bump django-select2 from 8.3.0 to 8.4.1
+  * rest api report uploads
+  * api tests
+  * update tests
+  * update README
+  * update installation instructions
+  * update installation instructions
+  * auto-commit to update version skip-checks: true
+
+ -- Marcus Furlong <furlongm@gmail.com>  Mon, 02 Feb 2026 04:34:46 +0000
 
 patchman (3.0.19-1) stable; urgency=medium
 

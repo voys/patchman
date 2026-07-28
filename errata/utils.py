@@ -14,14 +14,11 @@
 # You should have received a copy of the GNU General Public License
 # along with Patchman. If not, see <http://www.gnu.org/licenses/>
 
-import concurrent.futures
-
-from django.db import connections
-
-from util import tz_aware_datetime
 from errata.models import Erratum
 from packages.models import PackageUpdate
-from patchman.signals import pbar_start, pbar_update, warning_message
+from patchman.signals import pbar_start, pbar_update
+from util import fetch_concurrently, run_concurrently, tz_aware_datetime
+from util.logging import warning_message
 
 
 def get_or_create_erratum(name, e_type, issue_date, synopsis):
@@ -36,16 +33,16 @@ def get_or_create_erratum(name, e_type, issue_date, synopsis):
         days_delta = abs(e.issue_date.date() - issue_date_tz.date()).days
         updated = False
         if e.e_type != e_type:
-            warning_message.send(sender=None, text=f'Updating {name} type `{e.e_type}` -> `{e_type}`')
+            warning_message(text=f'Updating {name} type `{e.e_type}` -> `{e_type}`')
             e.e_type = e_type
             updated = True
         if days_delta > 1:
             text = f'Updating {name} issue date `{e.issue_date.date()}` -> `{issue_date_tz.date()}`'
-            warning_message.send(sender=None, text=text)
+            warning_message(text=text)
             e.issue_date = issue_date_tz
             updated = True
         if e.synopsis != synopsis:
-            warning_message.send(sender=None, text=f'Updating {name} synopsis `{e.synopsis}` -> `{synopsis}`')
+            warning_message(text=f'Updating {name} synopsis `{e.synopsis}` -> `{synopsis}`')
             e.synopsis = synopsis
             updated = True
         if updated:
@@ -61,19 +58,25 @@ def get_or_create_erratum(name, e_type, issue_date, synopsis):
     return e, created
 
 
-def mark_errata_security_updates():
+def mark_errata_security_updates(concurrent_processing=True, max_workers=25):
     """ For each set of erratum packages, modify any PackageUpdate that
         should be marked as a security update.
     """
-    connections.close_all()
     elen = Erratum.objects.count()
     pbar_start.send(sender=None, ptext=f'Scanning {elen} Errata for security updates', plen=elen)
-    i = 0
-    with concurrent.futures.ProcessPoolExecutor(max_workers=25) as executor:
-        futures = [executor.submit(e.scan_for_security_updates) for e in Erratum.objects.all()]
-        for future in concurrent.futures.as_completed(futures):
+    if concurrent_processing:
+        pks = list(Erratum.objects.values_list('pk', flat=True))
+        for i, _ in enumerate(run_concurrently(scan_security_worker, pks, max_workers)):
             pbar_update.send(sender=None, index=i + 1)
-            i += 1
+    else:
+        for i, e in enumerate(Erratum.objects.all()):
+            e.scan_for_security_updates()
+            pbar_update.send(sender=None, index=i + 1)
+
+
+def scan_security_worker(pk):
+    e = Erratum.objects.get(pk=pk)
+    return e.scan_for_security_updates()
 
 
 def scan_package_updates_for_affected_packages():
@@ -87,15 +90,36 @@ def scan_package_updates_for_affected_packages():
             e.affected_packages.add(pu.oldpackage)
 
 
-def enrich_errata():
+def enrich_errata(concurrent_processing=True, max_workers=25):
     """ Enrich Errata with data from osv.dev
     """
-    connections.close_all()
-    elen = Erratum.objects.count()
-    pbar_start.send(sender=None, ptext=f'Adding osv.dev data to {elen} Errata', plen=elen)
-    i = 0
-    with concurrent.futures.ProcessPoolExecutor(max_workers=25) as executor:
-        futures = [executor.submit(e.fetch_osv_dev_data) for e in Erratum.objects.all()]
-        for future in concurrent.futures.as_completed(futures):
+    errata = list(Erratum.objects.all())
+    elen = len(errata)
+
+    # phase 1: fetch osv.dev data
+    pbar_start.send(sender=None, ptext=f'Fetching osv.dev data for {elen} Errata', plen=elen)
+    results = []
+    if concurrent_processing:
+        for i, result in enumerate(fetch_concurrently(fetch_osv_worker, errata, max_workers)):
+            erratum, osv_data = result
+            if osv_data is not None:
+                results.append((erratum, osv_data))
             pbar_update.send(sender=None, index=i + 1)
-            i += 1
+    else:
+        for i, e in enumerate(errata):
+            osv_data = e.fetch_osv_dev_data()
+            if osv_data is not None:
+                results.append((e, osv_data))
+            pbar_update.send(sender=None, index=i + 1)
+
+    # phase 2: parse and write to db (serial, no lock contention)
+    rlen = len(results)
+    if rlen > 0:
+        pbar_start.send(sender=None, ptext=f'Parsing osv.dev data for {rlen} Errata', plen=rlen)
+        for i, (erratum, osv_data) in enumerate(results):
+            erratum.parse_osv_dev_data(osv_data)
+            pbar_update.send(sender=None, index=i + 1)
+
+
+def fetch_osv_worker(erratum, session):
+    return (erratum, erratum.fetch_osv_dev_data(session))

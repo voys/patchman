@@ -15,13 +15,17 @@
 # along with Patchman. If not, see <http://www.gnu.org/licenses/>
 
 import re
+
 from defusedxml import ElementTree
 
 from operatingsystems.utils import get_or_create_osrelease
 from packages.models import Package
-from packages.utils import parse_package_string, get_or_create_package
-from patchman.signals import error_message, pbar_start, pbar_update
-from util import bunzip2, get_url, fetch_content, get_sha1, get_setting_of_type
+from packages.utils import get_or_create_package, parse_package_string
+from patchman.signals import pbar_start, pbar_update
+from util import (
+    fetch_content, get_setting_of_type, get_sha1, get_url, stream_extract,
+)
+from util.logging import error_message
 
 
 def update_centos_errata():
@@ -34,10 +38,11 @@ def update_centos_errata():
     if actual_checksum != expected_checksum:
         e = 'CEFS checksum mismatch, skipping CentOS errata parsing\n'
         e += f'{actual_checksum} (actual) != {expected_checksum} (expected)'
-        error_message.send(sender=None, text=e)
+        error_message(text=e)
     else:
         if data:
-            parse_centos_errata(bunzip2(data))
+            with stream_extract(data, 'bz2') as f:
+                parse_centos_errata(f)
 
 
 def fetch_centos_errata_checksum():
@@ -65,7 +70,8 @@ def parse_centos_errata_checksum(data):
 def parse_centos_errata(data):
     """ Parse CentOS errata from https://cefs.steve-meier.de/
     """
-    result = ElementTree.XML(data)
+    tree = ElementTree.parse(data)
+    result = tree.getroot()
     errata_xml = result.findall('*')
     elen = len(errata_xml)
     pbar_start.send(sender=None, ptext=f'Processing {elen} CentOS Errata', plen=elen)
@@ -115,13 +121,14 @@ def add_centos_erratum_references(e, references):
 def parse_centos_errata_children(e, children):
     """ Parse errata children to obtain architecture, release and packages
     """
+    from operatingsystems.utils import normalize_el_osrelease
     fixed_packages = set()
     for c in children:
         if c.tag == 'os_arch':
             pass
         elif c.tag == 'os_release':
             if accepted_centos_release([c.text]):
-                osrelease_name = f'CentOS {c.text}'
+                osrelease_name = normalize_el_osrelease(f'CentOS {c.text}')
                 osrelease = get_or_create_osrelease(name=osrelease_name)
                 e.osreleases.add(osrelease)
         elif c.tag == 'packages':
