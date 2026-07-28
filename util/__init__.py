@@ -15,63 +15,59 @@
 # You should have received a copy of the GNU General Public License
 # along with Patchman. If not, see <http://www.gnu.org/licenses/>
 
-import requests
 import bz2
-import magic
-import zlib
+import gzip
 import lzma
+import os
+import zlib
+from io import BytesIO
+
+import magic
+import requests
+
+try:
+    # python 3.14+ - can also remove the dependency at that stage
+    from compression import zstd
+except ImportError:
+    import zstandard as zstd
+
 from datetime import datetime, timezone
 from enum import Enum
 from hashlib import md5, sha1, sha256, sha512
-from requests.exceptions import HTTPError, Timeout, ConnectionError
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 from time import time
-from tqdm import tqdm
+from urllib.parse import parse_qs, urlencode
 
-from patchman.signals import error_message, info_message, debug_message
-
-from django.utils.timezone import make_aware
-from django.utils.dateparse import parse_datetime
 from django.conf import settings
+from django.utils.dateparse import parse_datetime
+from django.utils.timezone import make_aware
+from requests.exceptions import ConnectionError, HTTPError, Timeout
+from tenacity import (
+    retry, retry_if_exception_type, stop_after_attempt, wait_exponential,
+)
 
+from util.logging import (
+    create_pbar, debug_message, error_message, info_message, quiet_mode,
+    update_pbar,
+)
 
 pbar = None
-verbose = None
+verbose = not quiet_mode
 Checksum = Enum('Checksum', 'md5 sha sha1 sha256 sha512')
 
-
-def get_verbosity():
-    """ Get the global verbosity level
-    """
-    return verbose
-
-
-def set_verbosity(value):
-    """ Set the global verbosity level
-    """
-    global verbose
-    verbose = value
+http_proxy = os.getenv('http_proxy')
+https_proxy = os.getenv('https_proxy')
+proxies = {
+   'http': http_proxy,
+   'https': https_proxy,
+}
 
 
-def create_pbar(ptext, plength, ljust=35, **kwargs):
-    """ Create a global progress bar if global verbose is True
-    """
-    global pbar
-    if verbose and plength > 0:
-        jtext = str(ptext).ljust(ljust)
-        pbar = tqdm(total=plength, desc=jtext, position=0, leave=True, ascii=' >=')
-        return pbar
-
-
-def update_pbar(index, **kwargs):
-    """ Update the global progress bar if global verbose is True
-    """
-    global pbar
-    if verbose and pbar:
-        pbar.update(n=index-pbar.n)
-        if index >= pbar.total:
-            pbar.close()
-            pbar = None
+def sanitize_filter_params(filter_params):
+    """Sanitize filter_params to prevent query string injection."""
+    if not filter_params:
+        return ''
+    parsed = parse_qs(filter_params)
+    return urlencode(parsed, doseq=True)
 
 
 def fetch_content(response, text='', ljust=35):
@@ -97,31 +93,38 @@ def fetch_content(response, text='', ljust=35):
                 data += chunk
             return data
         else:
-            info_message.send(sender=None, text=text)
+            info_message(text=text)
     return response.content
 
 
 @retry(
-    retry=retry_if_exception_type(HTTPError | Timeout | ConnectionResetError),
+    retry=retry_if_exception_type((HTTPError, Timeout, ConnectionResetError)),
     stop=stop_after_attempt(4),
     wait=wait_exponential(multiplier=1, min=1, max=10),
     reraise=False,
 )
-def get_url(url, headers={}, params={}):
+def get_url(url, headers=None, params=None, session=None):
     """ Perform a http GET on a URL. Return None on error.
     """
     response = None
+    if not headers:
+        headers = {}
+    if not params:
+        params = {}
+    requester = session or requests
     try:
-        debug_message.send(sender=None, text=f'Trying {url} headers:{headers} params:{params}')
-        response = requests.get(url, headers=headers, params=params, stream=True, timeout=30)
-        debug_message.send(sender=None, text=f'{response.status_code}: {response.headers}')
+        debug_message(text=f'Trying {url} headers:{headers} params:{params}')
+        response = requester.get(url, headers=headers, params=params, stream=True, proxies=proxies, timeout=30)
+        debug_message(text=f'{response.status_code}: {response.headers}')
         if response.status_code in [403, 404]:
             return response
         response.raise_for_status()
     except requests.exceptions.TooManyRedirects:
-        error_message.send(sender=None, text=f'Too many redirects - {url}')
+        error_message(text=f'Too many redirects - {url}')
     except ConnectionError:
-        error_message.send(sender=None, text=f'Connection error - {url}')
+        error_message(text=f'Connection error - {url}')
+    except requests.exceptions.InvalidSchema:
+        error_message(text=f'Unsupported URL scheme - {url}')
     return response
 
 
@@ -164,7 +167,7 @@ def gunzip(contents):
         wbits = zlib.MAX_WBITS | 32
         return zlib.decompress(contents, wbits)
     except zlib.error as e:
-        error_message.send(sender=None, text='gunzip: ' + str(e))
+        error_message(text='gunzip: ' + str(e))
 
 
 def bunzip2(contents):
@@ -175,10 +178,10 @@ def bunzip2(contents):
         return bzip2data
     except IOError as e:
         if e == 'invalid data stream':
-            error_message.send(sender=None, text='bunzip2: ' + e)
+            error_message(text='bunzip2: ' + e)
     except ValueError as e:
         if e == "couldn't find end of stream":
-            error_message.send(sender=None, text='bunzip2: ' + e)
+            error_message(text='bunzip2: ' + e)
 
 
 def unxz(contents):
@@ -188,13 +191,25 @@ def unxz(contents):
         xzdata = lzma.decompress(contents)
         return xzdata
     except lzma.LZMAError as e:
-        error_message.send(sender=None, text='lzma: ' + e)
+        error_message(text='lzma: ' + e)
+
+
+def unzstd(contents):
+    """ unzstd contents in memory and return the data
+    """
+    try:
+        if hasattr(zstd, 'decompress'):
+            return zstd.decompress(contents)
+        return zstd.ZstdDecompressor().stream_reader(contents).read()
+    except (zstd.ZstdError, Exception) as e:
+        error_message(text=f'zstd: {e}')
 
 
 def extract(data, fmt):
     """ Extract the contents based on mimetype or file ending. Return the
         unmodified data if neither mimetype nor file ending matches, otherwise
-        return the extracted contents.
+        return the extracted contents. Falls back to unmodified data if
+        decompression fails (e.g. requests already decompressed the content).
     """
     try:
         mime = magic.from_buffer(data, mime=True)
@@ -203,13 +218,43 @@ def extract(data, fmt):
         m = magic.open(magic.MAGIC_MIME)
         m.load()
         mime = m.buffer(data).split(';')[0]
-    if mime == 'application/x-xz' or fmt.endswith('xz'):
-        return unxz(data)
+    if mime.startswith('text/'):
+        return data
+    extracted = None
+    if mime == 'application/zstd' or fmt.endswith('zst'):
+        extracted = unzstd(data)
+    elif mime == 'application/x-xz' or fmt.endswith('xz'):
+        extracted = unxz(data)
     elif mime == 'application/x-bzip2' or fmt.endswith('bz2'):
-        return bunzip2(data)
+        extracted = bunzip2(data)
     elif mime == 'application/gzip' or fmt.endswith('gz'):
-        return gunzip(data)
+        extracted = gunzip(data)
+    if extracted is not None:
+        return extracted
     return data
+
+
+def stream_extract(data, fmt):
+    """ Return a file-like object that streams decompressed data.
+        Avoids holding the full decompressed contents in memory.
+        Falls back to BytesIO wrapping for uncompressed or zstd data.
+    """
+    try:
+        mime = magic.from_buffer(data, mime=True)
+    except AttributeError:
+        m = magic.open(magic.MAGIC_MIME)
+        m.load()
+        mime = m.buffer(data).split(';')[0]
+    bio = BytesIO(data)
+    if mime == 'application/x-bzip2' or fmt.endswith('bz2'):
+        return bz2.open(bio)
+    if mime == 'application/x-xz' or fmt.endswith('xz'):
+        return lzma.open(bio)
+    if mime == 'application/gzip' or fmt.endswith('gz'):
+        return gzip.open(bio)
+    if mime == 'application/zstd' or fmt.endswith('zst'):
+        return BytesIO(unzstd(data))
+    return bio
 
 
 def get_checksum(data, checksum_type):
@@ -225,7 +270,7 @@ def get_checksum(data, checksum_type):
         checksum = get_md5(data)
     else:
         text = f'Unknown checksum type: {checksum_type}'
-        error_message.send(sender=None, text=text)
+        error_message(text=text)
     return checksum
 
 
@@ -287,3 +332,47 @@ def get_datetime_now():
     """ Return the current timezone-aware datetime removing microseconds
     """
     return datetime.now().astimezone().replace(microsecond=0)
+
+
+def fetch_concurrently(func, items, max_workers=25):
+    """ Run func across items using threads with pooled HTTP sessions,
+        yielding results as they complete. Ideal for I/O-bound work
+        (network fetches). func(item, session) receives a shared
+        requests.Session with connection pooling.
+    """
+    import concurrent.futures
+
+    from requests.adapters import HTTPAdapter
+
+    session = requests.Session()
+    adapter = HTTPAdapter(pool_connections=max_workers, pool_maxsize=max_workers)
+    session.mount('https://', adapter)
+    session.mount('http://', adapter)
+    items = list(items)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = {executor.submit(func, item, session): item for item in items}
+        for future in concurrent.futures.as_completed(futures):
+            yield future.result()
+
+
+def run_concurrently(func, items, max_workers=25):
+    """ Run func across items using multiprocessing, yielding results as
+        they complete. Uses multiprocessing.Pool on Python < 3.12 to avoid
+        ProcessPoolExecutor deadlock (CPython #105829).
+    """
+    import concurrent.futures
+    import multiprocessing
+    import sys
+
+    from django.db import connections
+    connections.close_all()
+    items = list(items)
+    if sys.version_info >= (3, 12):
+        with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as executor:
+            futures = [executor.submit(func, item) for item in items]
+            for future in concurrent.futures.as_completed(futures):
+                yield future.result()
+    else:
+        with multiprocessing.Pool(processes=max_workers) as pool:
+            for result in pool.imap_unordered(func, items, chunksize=1):
+                yield result

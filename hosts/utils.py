@@ -15,11 +15,13 @@
 # You should have received a copy of the GNU General Public License
 # along with Patchman. If not, see <http://www.gnu.org/licenses/>
 
-from socket import gethostbyaddr, gaierror, herror
+from socket import gaierror, gethostbyaddr, herror
 
-from django.db import transaction, IntegrityError
+from django.db import IntegrityError, transaction
+from taggit.models import Tag
 
-from patchman.signals import error_message
+from util import get_datetime_now
+from util.logging import error_message, info_message
 
 
 def update_rdns(host):
@@ -37,7 +39,6 @@ def update_rdns(host):
 def get_or_create_host(report, arch, osvariant, domain):
     """ Get or create a host from from a report
     """
-    host = None
     from hosts.models import Host
     if not report.host:
         try:
@@ -63,17 +64,77 @@ def get_or_create_host(report, arch, osvariant, domain):
             host.osvariant = osvariant
             host.domain = domain
             host.lastreport = report.created
+            host.tags.set(report.tags.split(','), clear=True)
             if report.reboot == 'True':
                 host.reboot_required = True
             else:
                 host.reboot_required = False
-            host.save()
-            # Handle tags after save (TaggableManager requires instance to exist)
-            if report.tags:
-                tag_list = [tag.strip() for tag in report.tags.split(',') if tag.strip()]
-                host.tags.set(tag_list)
+            host.save(update_fields=[
+                'ipaddress', 'kernel', 'arch', 'osvariant',
+                'domain', 'lastreport', 'reboot_required',
+            ])
     except IntegrityError as e:
-        error_message.send(sender=None, text=e)
+        error_message(text=e)
     if host:
         host.check_rdns()
         return host
+
+
+def find_host_updates_homogenous(hosts, verbose=False):
+    """ Find updates for hosts, copying updates to homogenous hosts.
+        If a host has the same packages and repos as a previously
+        processed host, it is given the same updates.
+    """
+    from hosts.models import Host
+
+    updated_host_ids = set()
+    ts = get_datetime_now()
+    host_iter = hosts.iterator() if hasattr(hosts, 'iterator') else iter(hosts)
+    for host in host_iter:
+        if verbose:
+            info_message(text=str(host))
+        if host.id not in updated_host_ids:
+            host.find_updates()
+            if verbose:
+                info_message(text='')
+            host.updated_at = ts
+            host.save(update_fields=['updated_at'])
+
+            filtered_hosts = Host.objects.filter(
+                packages_count=host.packages_count)
+            filtered_hosts = filtered_hosts.exclude(updated_at=ts)
+
+            package_ids = frozenset(host.packages.values_list('id', flat=True))
+            repo_ids = frozenset(host.repos.values_list('id', flat=True))
+            updates = list(host.updates.all())
+
+            for fhost in filtered_hosts.iterator():
+                frepo_ids = frozenset(fhost.repos.values_list('id', flat=True))
+                if repo_ids != frepo_ids:
+                    continue
+                fpackage_ids = frozenset(fhost.packages.values_list('id', flat=True))
+                if package_ids != fpackage_ids:
+                    continue
+
+                fhost.updates.set(updates)
+                fhost.reboot_required = host.reboot_required
+                fhost.updated_at = ts
+                fhost.save(update_fields=['updated_at', 'reboot_required'])
+                updated_host_ids.add(fhost.id)
+                info_message(text=f'Added the same updates to {fhost}')
+        elif verbose:
+            info_message(text='Updates already added in this run')
+
+
+def clean_tags():
+    """ Delete Tags that have no Host
+    """
+    tags = Tag.objects.filter(
+        host__isnull=True,
+    )
+    tlen = tags.count()
+    if tlen == 0:
+        info_message(text='No orphaned Tags found.')
+    else:
+        info_message(text=f'{tlen} orphaned Tags found.')
+        tags.delete()

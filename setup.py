@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# Copyright 2013-2021 Marcus Furlong <furlongm@gmail.com>
+# Copyright 2013-2025 Marcus Furlong <furlongm@gmail.com>
 #
 # This file is part of Patchman.
 #
@@ -17,7 +17,9 @@
 # along with Patchman. If not, see <http://www.gnu.org/licenses/>
 
 import os
-from setuptools import setup, find_packages
+import sys
+
+from setuptools import find_packages, setup
 
 with open('VERSION.txt', 'r', encoding='utf_8') as v:
     version = v.readline().strip()
@@ -28,8 +30,14 @@ with open('README.md', 'r', encoding='utf_8') as r:
 with open('requirements.txt', 'r', encoding='utf_8') as rt:
     install_requires = rt.read().splitlines()
 
-
 data_files = []
+if 'bdist_rpm' in sys.argv:
+    data_files.append(
+        ('/usr/lib/systemd/system', [
+            'etc/systemd/system/patchman-celery-worker@.service',
+            'etc/systemd/system/patchman-celery-beat.service'
+        ])
+    )
 
 for dirpath, dirnames, filenames in os.walk('etc'):
     # Ignore dirnames that start with '.'
@@ -59,7 +67,7 @@ setup(
     author='Marcus Furlong',
     author_email='furlongm@gmail.com',
     description='Django based patch status monitoring tool for linux systems',
-    license='GPLv3',
+    license='GPL-3.0-only',
     keywords='django patch status monitoring linux spacewalk patchman',
     packages=find_packages(),
     install_requires=install_requires,
@@ -76,6 +84,5 @@ setup(
         'Environment :: Web Environment',
         'Framework :: Django',
         'Topic :: Internet :: WWW/HTTP :: WSGI :: Application',
-        'License :: OSI Approved :: GNU General Public License v3 (GPLv3)',
     ],
 )

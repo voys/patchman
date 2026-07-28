@@ -22,7 +22,7 @@ from django.db.models.functions import Coalesce
 
 class HostManager(models.Manager):
     def get_queryset(self):
-        return super().get_queryset().select_related()
+        return super().get_queryset().select_related('osvariant', 'arch', 'domain', 'osvariant__arch')
 
     def with_counts(self, *properties):
         """

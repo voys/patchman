@@ -15,10 +15,10 @@
 # You should have received a copy of the GNU General Public License
 # along with Patchman. If not, see <http://www.gnu.org/licenses/>
 
-from django.forms import ModelForm, ModelMultipleChoiceField
 from django.contrib.admin.widgets import FilteredSelectMultiple
+from django.forms import ModelForm, ModelMultipleChoiceField
 
-from operatingsystems.models import OSVariant, OSRelease
+from operatingsystems.models import OSRelease, OSVariant
 from repos.models import Repository
 
 
@@ -47,7 +47,7 @@ class CreateOSReleaseForm(ModelForm):
 class AddReposToOSReleaseForm(ModelForm):
 
     repos = ModelMultipleChoiceField(
-        queryset=Repository.objects.select_related(),
+        queryset=Repository.objects.select_related('arch'),
         required=False,
         label=None,
         widget=FilteredSelectMultiple('Repos', False, attrs={'size': '30'}))

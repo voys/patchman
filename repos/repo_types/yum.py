@@ -14,17 +14,18 @@
 # You should have received a copy of the GNU General Public License
 # along with Patchman. If not, see <http://www.gnu.org/licenses/
 
-import re
+from io import BytesIO
+
 import yaml
 from defusedxml import ElementTree
-from io import BytesIO
 
 from errata.sources.repos.yum import extract_updateinfo
 from packages.models import Package, PackageString
 from packages.utils import get_or_create_package, parse_package_string
-from patchman.signals import warning_message, error_message, pbar_start, pbar_update
+from patchman.signals import pbar_start, pbar_update
 from repos.utils import fetch_mirror_data, update_mirror_packages
-from util import extract
+from util import extract, stream_extract
+from util.logging import error_message, warning_message
 
 
 def get_repomd_url(mirror_url, data, url_type='primary'):
@@ -50,7 +51,7 @@ def get_repomd_url(mirror_url, data, url_type='primary'):
                         checksum = grandchild.text
                         checksum_type = grandchild.attrib.get('type')
     except ElementTree.ParseError as e:
-        error_message.send(sender=None, text=(f'Error parsing repomd from {mirror_url}: {e}'))
+        error_message(text=(f'Error parsing repomd from {mirror_url}: {e}'))
     if not location:
         return None, None, None
     url = str(mirror_url.rsplit('/', 2)[0]) + '/' + location
@@ -61,13 +62,14 @@ def extract_module_metadata(data, url, repo):
     """ Extract module metadata from a modules.yaml file
     """
     modules = set()
-    extracted = extract(data, url)
     try:
-        modules_yaml = yaml.safe_load_all(extracted)
+        with stream_extract(data, url) as f:
+            modules_yaml = list(yaml.safe_load_all(f))
     except yaml.YAMLError as e:
-        error_message.send(sender=None, text=f'Error parsing modules.yaml: {e}')
+        error_message(text=f'Error parsing modules.yaml: {e}')
+        return modules
 
-    mlen = len(re.findall(r'---', yaml.dump(extracted.decode())))
+    mlen = len(modules_yaml)
     pbar_start.send(sender=None, ptext=f'Extracting {mlen} Modules ', plen=mlen)
     for i, doc in enumerate(modules_yaml):
         pbar_update.send(sender=None, index=i + 1)
@@ -106,54 +108,54 @@ def extract_module_metadata(data, url, repo):
 def extract_yum_packages(data, url):
     """ Extract package metadata from a yum primary.xml file
     """
-    extracted = extract(data, url)
     ns = 'http://linux.duke.edu/metadata/common'
     packages = set()
     try:
-        context = ElementTree.iterparse(BytesIO(extracted), events=('start', 'end'))
-        for event, elem in context:
-            if event == 'start':
-                if elem.tag == f'{{{ns}}}metadata':
-                    plen = int(elem.attrib.get('packages'))
-                    break
-        pbar_start.send(sender=None, ptext=f'Extracting {plen} Packages', plen=plen)
-        i = 0
-        for event, elem in context:
-            if event == 'start':
-                if elem.tag == f'{{{ns}}}package':
-                    if elem.attrib.get('type') == 'rpm':
-                        name = version = release = arch = ''
-            elif event == 'end':
-                if elem.tag == f'{{{ns}}}name':
-                    name = elem.text.lower()
-                elif elem.tag == f'{{{ns}}}arch':
-                    arch = elem.text
-                elif elem.tag == f'{{{ns}}}version':
-                    fullversion = elem
-                    epoch = fullversion.get('epoch')
-                    version = fullversion.get('ver')
-                    release = fullversion.get('rel')
-                elif elem.tag == f'{{{ns}}}package':
-                    if name and version and release and arch:
-                        if epoch == '0':
-                            epoch = ''
-                        package = PackageString(
-                            name=name,
-                            epoch=epoch,
-                            version=version,
-                            release=release,
-                            arch=arch,
-                            packagetype='R',
-                        )
-                        packages.add(package)
-                        pbar_update.send(sender=None, index=i + 1)
-                        i += 1
-                    else:
-                        text = f'Error parsing Package: {name} {epoch} {version} {release} {arch}'
-                        error_message.send(sender=None, text=text)
-                elem.clear()
+        with stream_extract(data, url) as f:
+            context = ElementTree.iterparse(f, events=('start', 'end'))
+            for event, elem in context:
+                if event == 'start':
+                    if elem.tag == f'{{{ns}}}metadata':
+                        plen = int(elem.attrib.get('packages'))
+                        break
+            pbar_start.send(sender=None, ptext=f'Extracting {plen} Packages', plen=plen)
+            i = 0
+            for event, elem in context:
+                if event == 'start':
+                    if elem.tag == f'{{{ns}}}package':
+                        if elem.attrib.get('type') == 'rpm':
+                            name = version = release = arch = ''
+                elif event == 'end':
+                    if elem.tag == f'{{{ns}}}name':
+                        name = elem.text.lower()
+                    elif elem.tag == f'{{{ns}}}arch':
+                        arch = elem.text
+                    elif elem.tag == f'{{{ns}}}version':
+                        fullversion = elem
+                        epoch = fullversion.get('epoch')
+                        version = fullversion.get('ver')
+                        release = fullversion.get('rel')
+                    elif elem.tag == f'{{{ns}}}package':
+                        if name and version and release and arch:
+                            if epoch == '0':
+                                epoch = ''
+                            package = PackageString(
+                                name=name,
+                                epoch=epoch,
+                                version=version,
+                                release=release,
+                                arch=arch,
+                                packagetype='R',
+                            )
+                            packages.add(package)
+                            pbar_update.send(sender=None, index=i + 1)
+                            i += 1
+                        else:
+                            text = f'Error parsing Package: {name} {epoch} {version} {release} {arch}'
+                            error_message(text=text)
+                    elem.clear()
     except ElementTree.ParseError as e:
-        error_message.send(sender=None, text=f'Error parsing yum primary.xml from {url}: {e}')
+        error_message(text=f'Error parsing yum primary.xml from {url}: {e}')
     return packages
 
 
@@ -162,7 +164,7 @@ def refresh_repomd_updateinfo(mirror, data, mirror_url):
     """
     url, checksum, checksum_type = get_repomd_url(mirror_url, data, url_type='updateinfo')
     if not url:
-        warning_message.send(sender=None, text=f'No Errata metadata found in {mirror_url}')
+        warning_message(text=f'No Errata metadata found in {mirror_url}')
         return
     data = fetch_mirror_data(
         mirror=mirror,
@@ -177,7 +179,7 @@ def refresh_repomd_updateinfo(mirror, data, mirror_url):
 
     if mirror.errata_checksum and mirror.errata_checksum == checksum:
         text = 'Mirror Errata checksum has not changed, skipping Erratum refresh'
-        warning_message.send(sender=None, text=text)
+        warning_message(text=text)
         return
     else:
         mirror.errata_checksum = checksum
@@ -191,7 +193,7 @@ def refresh_repomd_modules(mirror, data, mirror_url):
     """
     url, checksum, checksum_type = get_repomd_url(mirror_url, data, url_type='modules')
     if not url:
-        warning_message.send(sender=None, text=f'No Module metadata found in {mirror_url}')
+        warning_message(text=f'No Module metadata found in {mirror_url}')
         return
     data = fetch_mirror_data(
         mirror=mirror,
@@ -206,7 +208,7 @@ def refresh_repomd_modules(mirror, data, mirror_url):
 
     if mirror.modules_checksum and mirror.modules_checksum == checksum:
         text = 'Mirror Modules checksum has not changed, skipping Module refresh'
-        warning_message.send(sender=None, text=text)
+        warning_message(text=text)
         return
     else:
         mirror.modules_checksum = checksum
@@ -220,7 +222,7 @@ def refresh_repomd_primary(mirror, data, mirror_url):
     """
     url, checksum, checksum_type = get_repomd_url(mirror_url, data, url_type='primary')
     if not url:
-        warning_message.send(sender=None, text=f'No Package metadata found in {mirror_url}')
+        warning_message(text=f'No Package metadata found in {mirror_url}')
     data = fetch_mirror_data(
         mirror=mirror,
         url=url,
@@ -234,7 +236,7 @@ def refresh_repomd_primary(mirror, data, mirror_url):
 
     if mirror.packages_checksum and mirror.packages_checksum == checksum:
         text = 'Mirror Packages checksum has not changed, skipping Package refresh'
-        warning_message.send(sender=None, text=text)
+        warning_message(text=text)
         return
     else:
         mirror.packages_checksum = checksum

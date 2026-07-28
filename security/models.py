@@ -16,23 +16,29 @@
 
 import json
 import re
-from cvss import CVSS2, CVSS3, CVSS4
 from time import sleep
 
+from cvss import CVSS2, CVSS3, CVSS4
 from django.db import models
 from django.urls import reverse
 
 from security.managers import CVEManager
-from util import get_url, fetch_content, tz_aware_datetime, error_message
+from util import error_message, fetch_content, get_url, tz_aware_datetime
 
 
 class Reference(models.Model):
 
-    ref_type = models.CharField(max_length=255)
-    url = models.URLField(max_length=765)
+    ref_type = models.CharField(max_length=128)
+    url = models.URLField(max_length=512)
 
     class Meta:
-        unique_together = ['ref_type', 'url']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['ref_type', 'url'],
+                name='unique_reference',
+            ),
+        ]
+        ordering = ['ref_type', 'url']
 
     def __str__(self):
         return self.url
@@ -43,6 +49,9 @@ class CWE(models.Model):
     cwe_id = models.CharField(max_length=255, unique=True)
     name = models.CharField(max_length=255, blank=True, null=True)
     description = models.TextField(blank=True, default='')
+
+    class Meta:
+        ordering = ['cwe_id']
 
     def __str__(self):
         return f'{self.cwe_id} - {self.name}'
@@ -78,12 +87,17 @@ class CWE(models.Model):
 class CVSS(models.Model):
 
     score = models.DecimalField(max_digits=3, decimal_places=1, null=True)
-    severity = models.CharField(max_length=255, blank=True, null=True)
+    severity = models.CharField(max_length=128, blank=True, null=True)
     version = models.DecimalField(max_digits=2, decimal_places=1)
     vector_string = models.CharField(max_length=255, blank=True, null=True)
 
     class Meta:
-        unique_together = ['score', 'severity', 'version', 'vector_string']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['score', 'severity', 'version', 'vector_string'],
+                name='unique_cvss',
+            ),
+        ]
 
     def __str__(self):
         return f'{self.score} ({self.severity}) [{self.vector_string}]'
@@ -125,6 +139,8 @@ class CVE(models.Model):
             score = cvss_score.base_score
         if not severity:
             severity = cvss_score.severities()[0]
+        if isinstance(severity, str):
+            severity = severity.capitalize()
         try:
             cvss, created = CVSS.objects.get_or_create(
                 version=version,
@@ -152,7 +168,7 @@ class CVE(models.Model):
         mitre_cve_url = f'https://cveawg.mitre.org/api/cve/{self.cve_id}'
         res = get_url(mitre_cve_url)
         if res.status_code == 404:
-            error_message.send(sender=None, text=f'404 - Skipping {self.cve_id} - {mitre_cve_url}')
+            error_message(text=f'404 - Skipping {self.cve_id} - {mitre_cve_url}')
             return
         data = fetch_content(res, f'Fetching {self.cve_id} MITRE data')
         cve_json = json.loads(data)
@@ -162,7 +178,7 @@ class CVE(models.Model):
         osv_dev_cve_url = f'https://api.osv.dev/v1/vulns/{self.cve_id}'
         res = get_url(osv_dev_cve_url)
         if res.status_code == 404:
-            error_message.send(sender=None, text=f'404 - Skipping {self.cve_id} - {osv_dev_cve_url}')
+            error_message(text=f'404 - Skipping {self.cve_id} - {osv_dev_cve_url}')
             return
         data = fetch_content(res, f'Fetching {self.cve_id} OSV data')
         cve_json = json.loads(data)
@@ -173,8 +189,10 @@ class CVE(models.Model):
         references = cve_json.get('references')
         if references:
             for reference in references:
-                ref_type = reference.get('type').capitalize()
                 url = reference.get('url')
+                if not url:
+                    continue
+                ref_type = reference.get('type').capitalize()
                 get_or_create_reference(ref_type, url)
         scores = cve_json.get('severity')
         if scores:
@@ -186,7 +204,7 @@ class CVE(models.Model):
         res = get_url(nist_cve_url)
         data = fetch_content(res, f'Fetching {self.cve_id} NIST data')
         if res.status_code == 404:
-            error_message.send(sender=None, text=f'404 - Skipping {self.cve_id} - {nist_cve_url}')
+            error_message(text=f'404 - Skipping {self.cve_id} - {nist_cve_url}')
         cve_json = json.loads(data)
         self.parse_nist_cve_data(cve_json)
 
@@ -197,7 +215,7 @@ class CVE(models.Model):
             cve = vulnerability.get('cve')
             cve_id = cve.get('id')
             if cve_id != self.cve_id:
-                error_message.send(sender=None, text=f'CVE ID mismatch - {self.cve_id} != {cve_id}')
+                error_message(text=f'CVE ID mismatch - {self.cve_id} != {cve_id}')
                 return
             metrics = cve.get('metrics')
             for metric, score_data in metrics.items():
